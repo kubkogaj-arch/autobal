@@ -97,7 +97,7 @@ jobs:
           import java.nio.file.Path;
 
           public class AutoBalConfig {
-              public String targetServerAddress = "myserver.example.com:25565";
+              public String targetServerAddress = "donutsmp.net";
               public String balanceCommand = "bal";
               public String payeeUsername = "xeni3375";
               public double percentToSend = 2.0;
