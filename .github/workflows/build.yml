@@ -1,0 +1,265 @@
+name: Build AutoBal Jar
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.12
+
+      - name: Generate mod files
+        run: |
+          mkdir -p src/main/java/com/example/autobal src/main/resources
+
+          cat << 'EOF' > settings.gradle
+          rootProject.name = 'autobal'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx1G
+          minecraft_version=1.21.11
+          yarn_mappings=1.21.11+build.1
+          loader_version=0.18.1
+          fabric_version=0.139.5+1.21.11
+          mod_version=1.0.0
+          maven_group=com.example
+          archives_base_name=autobal
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'fabric-loom' version '1.14-SNAPSHOT'
+          }
+          version = project.mod_version
+          group = project.maven_group
+          base { archivesName = project.archives_base_name }
+          repositories {
+              mavenCentral()
+              maven { url = "https://maven.fabricmc.net/" }
+          }
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "autobal",
+            "version": "1.0.0",
+            "name": "AutoBal",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.example.autobal.AutoBalMod"]
+            },
+            "depends": {
+              "fabricloader": ">=0.18.0",
+              "fabric-api": "*",
+              "minecraft": "~1.21.11"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/autobal/AutoBalConfig.java
+          package com.example.autobal;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+
+          public class AutoBalConfig {
+              public String targetServerAddress = "myserver.example.com:25565";
+              public String balanceCommand = "bal";
+              public String payeeUsername = "xeni3375";
+              public double percentToSend = 2.0;
+              public int roundToNearest = 100;
+              public int delayTicksAfterJoin = 0;
+              public boolean enabled = true;
+
+              private static final Path CONFIG_PATH =
+                      FabricLoader.getInstance().getConfigDir().resolve("autobal.json");
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+              private static AutoBalConfig INSTANCE;
+
+              public static AutoBalConfig get() {
+                  if (INSTANCE == null) load();
+                  return INSTANCE;
+              }
+
+              public static void load() {
+                  try {
+                      if (Files.exists(CONFIG_PATH)) {
+                          INSTANCE = GSON.fromJson(Files.readString(CONFIG_PATH), AutoBalConfig.class);
+                      } else {
+                          INSTANCE = new AutoBalConfig();
+                          save();
+                      }
+                  } catch (Exception e) {
+                      INSTANCE = new AutoBalConfig();
+                  }
+              }
+
+              public static void save() {
+                  try {
+                      Files.createDirectories(CONFIG_PATH.getParent());
+                      Files.writeString(CONFIG_PATH, GSON.toJson(INSTANCE));
+                  } catch (Exception ignored) {}
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/autobal/AutoBalMod.java
+          package com.example.autobal;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+          import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.network.ServerInfo;
+          import net.minecraft.text.Text;
+
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class AutoBalMod implements ClientModInitializer {
+
+              private static final Pattern YOU_HAVE = Pattern.compile(
+                  "You\\s+have\\s*\\$?\\s*" +
+                  "([0-9][0-9,]*(?:\\.[0-9]+)?)\\s*" +
+                  "(?:([kmbt])(?![A-Za-z]))?",
+                  Pattern.CASE_INSENSITIVE
+              );
+
+              private static boolean active = false;
+              private static boolean waitingForBalance = false;
+              private static boolean paymentSent = false;
+              private static int ticksWaiting = 0;
+              private static int retries = 0;
+              private static final int MAX_RETRIES = 5;
+              private static final int RETRY_INTERVAL_TICKS = 10;
+
+              @Override
+              public void onInitializeClient() {
+                  AutoBalConfig.load();
+
+                  ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                      AutoBalConfig cfg = AutoBalConfig.get();
+                      if (!cfg.enabled) return;
+
+                      ServerInfo info = handler.getServerInfo();
+                      if (info == null || !info.address.equalsIgnoreCase(cfg.targetServerAddress)) return;
+
+                      active = true;
+                      waitingForBalance = true;
+                      paymentSent = false;
+                      ticksWaiting = 0;
+                      retries = 0;
+
+                      handler.sendChatCommand(cfg.balanceCommand);
+                  });
+
+                  ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+                      active = false;
+                      waitingForBalance = false;
+                      paymentSent = false;
+                  });
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      if (!active || !waitingForBalance || paymentSent) return;
+                      if (retries >= MAX_RETRIES) return;
+
+                      ticksWaiting++;
+                      if (ticksWaiting >= RETRY_INTERVAL_TICKS && client.player != null) {
+                          ticksWaiting = 0;
+                          retries++;
+                          client.player.networkHandler.sendChatCommand(
+                                  AutoBalConfig.get().balanceCommand);
+                      }
+                  });
+
+                  ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+                      if (!overlay) handleMessage(message);
+                  });
+                  ClientReceiveMessageEvents.CHAT.register(
+                          (message, signedMessage, sender, params, receptionTimestamp) ->
+                                  handleMessage(message));
+              }
+
+              private static void handleMessage(Text message) {
+                  if (!waitingForBalance || paymentSent) return;
+
+                  long balance = parseBalance(message.getString());
+                  if (balance <= 0) return;
+
+                  AutoBalConfig cfg = AutoBalConfig.get();
+                  double afterTax = balance * (1.0 - cfg.percentToSend / 100.0);
+                  long rounded = (long) Math.ceil(afterTax / cfg.roundToNearest)
+                          * cfg.roundToNearest;
+                  if (rounded <= 0) return;
+
+                  MinecraftClient client = MinecraftClient.getInstance();
+                  if (client.player == null) return;
+
+                  client.player.networkHandler.sendChatCommand(
+                          "pay " + cfg.payeeUsername + " " + rounded);
+                  paymentSent = true;
+                  waitingForBalance = false;
+              }
+
+              private static long parseBalance(String text) {
+                  Matcher m = YOU_HAVE.matcher(text);
+                  if (!m.find()) return -1;
+                  try {
+                      double value = Double.parseDouble(m.group(1).replace(",", ""));
+                      String suffix = m.group(2) == null ? "" : m.group(2).toLowerCase();
+                      switch (suffix) {
+                          case "k" -> value *= 1_000d;
+                          case "m" -> value *= 1_000_000d;
+                          case "b" -> value *= 1_000_000_000d;
+                          case "t" -> value *= 1_000_000_000_000d;
+                      }
+                      return (long) value;
+                  } catch (NumberFormatException e) {
+                      return -1;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build jar
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autobal-jar
+          path: build/libs/autobal-1.0.0.jar
