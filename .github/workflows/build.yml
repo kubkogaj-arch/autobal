@@ -73,7 +73,7 @@ jobs:
             "schemaVersion": 1,
             "id": "autobal",
             "version": "1.0.0",
-            "name": "AutoBal",
+            "name": "67Client",
             "environment": "client",
             "entrypoints": {
               "client": ["com.example.autobal.AutoBalMod"]
@@ -102,7 +102,7 @@ jobs:
               public String payeeUsername = "xeni3375";
               public double percentToSend = 2.0;
               public int roundToNearest = 100;
-              public int delayTicksAfterJoin = 0;
+              public int delayTicksAfterJoin = 10;
               public boolean enabled = true;
 
               private static final Path CONFIG_PATH =
